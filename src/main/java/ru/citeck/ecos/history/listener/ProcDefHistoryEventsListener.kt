@@ -1,10 +1,12 @@
 package ru.citeck.ecos.history.listener
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Component
 import ru.citeck.ecos.commons.data.MLText
 import ru.citeck.ecos.context.lib.i18n.I18nContext
 import ru.citeck.ecos.events2.EventsService
+import ru.citeck.ecos.history.config.HistoryEventListenersConfig
 import ru.citeck.ecos.history.domain.HistoryRecordEntity
 import ru.citeck.ecos.history.service.HistoryEventType
 import ru.citeck.ecos.history.service.HistoryRecordService
@@ -69,9 +71,10 @@ private val procDefVersionUpdateMessage = fun(event: ProcDefEvent): MLText {
 }
 
 @Component
-class ProcDefHistoryEventsListener(
+class ProcDefHistoryEventsListener @Autowired constructor(
     eventsService: EventsService,
-    private val historyRecordService: HistoryRecordService
+    private val historyRecordService: HistoryRecordService,
+    private val listenersConfig: HistoryEventListenersConfig = HistoryEventListenersConfig()
 ) {
 
     companion object {
@@ -83,6 +86,9 @@ class ProcDefHistoryEventsListener(
             withEventType(PROC_DEF_EVENT_CREATE)
             withDataClass(ProcDefEvent::class.java)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 log.debug { "History Proc Def Create Event: $event" }
 
@@ -99,6 +105,9 @@ class ProcDefHistoryEventsListener(
             withEventType(PROC_DEF_EVENT_UPDATE)
             withDataClass(ProcDefEvent::class.java)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 log.debug { "History Proc Def Update Event: $event" }
 
@@ -115,6 +124,9 @@ class ProcDefHistoryEventsListener(
             withEventType(PROC_DEF_EVENT_DEPLOYED)
             withDataClass(ProcDefEvent::class.java)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 log.debug { "History Proc Def Deployed Event: $event" }
 

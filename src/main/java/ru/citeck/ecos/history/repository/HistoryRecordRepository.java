@@ -3,11 +3,13 @@ package ru.citeck.ecos.history.repository;
 import org.jetbrains.annotations.Nullable;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
 import ru.citeck.ecos.history.domain.HistoryRecordEntity;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 
@@ -44,6 +46,17 @@ public interface HistoryRecordRepository extends CrudRepository<HistoryRecordEnt
     @Query("SELECT record FROM " + HistoryRecordEntity.ENTITY_NAME + " as record " +
         "WHERE record." + HistoryRecordEntity.HISTORY_EVENT_ID + " = :historyEventId")
     HistoryRecordEntity getHistoryRecordByHistoryEventId(@Param("historyEventId") String historyEventId);
+
+    /**
+     * Delete history records by history event ids
+     *
+     * @param historyEventIds History event ids
+     * @return Number of deleted records
+     */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("DELETE FROM " + HistoryRecordEntity.ENTITY_NAME + " record " +
+        "WHERE record." + HistoryRecordEntity.HISTORY_EVENT_ID + " IN :historyEventIds")
+    int deleteByHistoryEventIdIn(@Param("historyEventIds") Collection<String> historyEventIds);
 
     /**
      * Get history records by username without filtering

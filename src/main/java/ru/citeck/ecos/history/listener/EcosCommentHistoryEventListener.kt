@@ -1,8 +1,10 @@
 package ru.citeck.ecos.history.listener
 
 import org.apache.commons.lang3.StringUtils
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Component
 import ru.citeck.ecos.events2.EventsService
+import ru.citeck.ecos.history.config.HistoryEventListenersConfig
 import ru.citeck.ecos.history.domain.HistoryRecordEntity
 import ru.citeck.ecos.history.service.HistoryEventType
 import ru.citeck.ecos.history.service.HistoryRecordService
@@ -13,9 +15,10 @@ import java.time.Instant
 import java.util.*
 
 @Component
-class EcosCommentHistoryEventListener(
+class EcosCommentHistoryEventListener @Autowired constructor(
     eventsService: EventsService,
-    private val historyRecordService: HistoryRecordService
+    private val historyRecordService: HistoryRecordService,
+    private val listenersConfig: HistoryEventListenersConfig = HistoryEventListenersConfig()
 ) {
 
     companion object {
@@ -29,6 +32,9 @@ class EcosCommentHistoryEventListener(
             withEventType(COMMENT_CREATE_EVENT)
             withDataClass(CommentEvent::class.java)
             withAction {
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
                 val record = getGeneralHistoryRecord(it, HistoryEventType.COMMENT_CREATED.value)
                 historyRecordService.saveOrUpdateRecord(HistoryRecordEntity(), record)
             }
@@ -38,6 +44,9 @@ class EcosCommentHistoryEventListener(
             withEventType(COMMENT_DELETE_EVENT)
             withDataClass(CommentEvent::class.java)
             withAction {
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
                 val record = getGeneralHistoryRecord(it, HistoryEventType.COMMENT_DELETED.value)
                 historyRecordService.saveOrUpdateRecord(HistoryRecordEntity(), record)
             }
@@ -47,6 +56,9 @@ class EcosCommentHistoryEventListener(
             withEventType(COMMENT_UPDATE_EVENT)
             withDataClass(CommentUpdateEvent::class.java)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
                 val record = hashMapOf<String, String>()
 
                 record[HistoryRecordService.DOCUMENT_ID] = event.record.toString()

@@ -3,6 +3,7 @@ package ru.citeck.ecos.history.listener
 import jakarta.annotation.PostConstruct
 import org.apache.commons.lang3.time.FastDateFormat
 import org.jsoup.Jsoup
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Component
 import ru.citeck.ecos.commons.data.DataValue
 import ru.citeck.ecos.commons.data.MLText
@@ -12,6 +13,7 @@ import ru.citeck.ecos.events2.type.RecordChangedEvent
 import ru.citeck.ecos.events2.type.RecordCreatedEvent
 import ru.citeck.ecos.events2.type.RecordStatusChangedEvent
 import ru.citeck.ecos.events2.type.RecordTypeChangedEvent
+import ru.citeck.ecos.history.config.HistoryEventListenersConfig
 import ru.citeck.ecos.history.domain.HistoryRecordEntity
 import ru.citeck.ecos.history.service.HistoryEventType
 import ru.citeck.ecos.history.service.HistoryRecordService
@@ -31,10 +33,11 @@ import java.time.ZoneId
 import java.util.*
 
 @Component
-class EcosEventsListener(
+class EcosEventsListener @Autowired constructor(
     private val eventsService: EventsService,
     private val historyRecordService: HistoryRecordService,
-    private val typesRegistry: EcosTypesRegistry
+    private val typesRegistry: EcosTypesRegistry,
+    private val listenersConfig: HistoryEventListenersConfig = HistoryEventListenersConfig()
 ) {
 
     companion object {
@@ -92,6 +95,9 @@ class EcosEventsListener(
             withDataClass(StatusChanged::class.java)
             withFilter(allListenersFilter)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 val record = hashMapOf<String, String>()
 
@@ -114,6 +120,9 @@ class EcosEventsListener(
             withDataClass(RecordCreated::class.java)
             withFilter(allListenersFilter)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 val record = hashMapOf<String, String>()
 
@@ -194,14 +203,24 @@ class EcosEventsListener(
             withEventType(RecordChangedEvent.TYPE)
             withDataClass(RecordUpdated::class.java)
             withFilter(allListenersFilter)
-            withAction { processRecUpdatedEvent(it) }
+            withAction {
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
+                processRecUpdatedEvent(it)
+            }
         }
 
         eventsService.addListener<RecordTypeChanged> {
             withEventType(RecordTypeChangedEvent.TYPE)
             withDataClass(RecordTypeChanged::class.java)
             withFilter(allListenersFilter)
-            withAction { processRecTypeChangedEvent(it) }
+            withAction {
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
+                processRecTypeChangedEvent(it)
+            }
         }
     }
 

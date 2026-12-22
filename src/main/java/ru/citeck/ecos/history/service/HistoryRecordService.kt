@@ -68,4 +68,6 @@ interface HistoryRecordService {
     fun getCount(): Long
 
     fun getCount(predicate: Predicate): Long
+
+    fun deleteByEventIds(eventIds: List<String>): Int
 }

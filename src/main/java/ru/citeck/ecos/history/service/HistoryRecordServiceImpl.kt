@@ -362,6 +362,18 @@ class HistoryRecordServiceImpl(
         )
     }
 
+    @Transactional
+    @Secured(AuthRole.SYSTEM)
+    override fun deleteByEventIds(eventIds: List<String>): Int {
+        val ids = eventIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) {
+            return 0
+        }
+        return ids.chunked(500).sumOf { batch ->
+            historyRecordRepository.deleteByHistoryEventIdIn(batch)
+        }
+    }
+
     private fun preparePredicateToDbQuery(predicate: Predicate): Predicate {
         return PredicateUtils.mapValuePredicates(predicate) { pred ->
             if (DOCUMENT_ATT_VARIANTS.contains(pred.getAttribute())) {

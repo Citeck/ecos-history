@@ -3,10 +3,12 @@ package ru.citeck.ecos.history.api.records
 import io.github.oshai.kotlinlogging.KotlinLogging
 import lombok.extern.slf4j.Slf4j
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.security.access.AccessDeniedException
 import org.springframework.stereotype.Component
 import ru.citeck.ecos.commons.data.DataValue
 import ru.citeck.ecos.commons.data.MLText
 import ru.citeck.ecos.commons.json.Json
+import ru.citeck.ecos.context.lib.auth.AuthContext
 import ru.citeck.ecos.context.lib.i18n.I18nContext
 import ru.citeck.ecos.history.common.HistorySystemArtifactPerms
 import ru.citeck.ecos.history.dto.HistoryRecordDto
@@ -22,6 +24,8 @@ import ru.citeck.ecos.records3.RecordsService
 import ru.citeck.ecos.records3.record.atts.schema.annotation.AttName
 import ru.citeck.ecos.records3.record.dao.AbstractRecordsDao
 import ru.citeck.ecos.records3.record.dao.atts.RecordAttsDao
+import ru.citeck.ecos.records3.record.dao.delete.DelStatus
+import ru.citeck.ecos.records3.record.dao.delete.RecordsDeleteDao
 import ru.citeck.ecos.records3.record.dao.mutate.RecordMutateDtoDao
 import ru.citeck.ecos.records3.record.dao.query.RecordsQueryDao
 import ru.citeck.ecos.records3.record.dao.query.dto.query.RecordsQuery
@@ -42,7 +46,8 @@ class HistoryRecordRecordsDao(
 ) : AbstractRecordsDao(),
     RecordAttsDao,
     RecordsQueryDao,
-    RecordMutateDtoDao<HistoryRecordDto> {
+    RecordMutateDtoDao<HistoryRecordDto>,
+    RecordsDeleteDao {
 
     companion object {
         const val ID = "history-record"
@@ -70,6 +75,17 @@ class HistoryRecordRecordsDao(
     override fun saveMutatedRec(record: HistoryRecordDto): String {
         val entity = historyRecordService.saveOrUpdateRecord(record)
         return entity!!.historyEventId
+    }
+
+    override fun delete(recordIds: List<String>): List<DelStatus> {
+        if (!AuthContext.isRunAsSystem()) {
+            throw AccessDeniedException("Access denied")
+        }
+        if (recordIds.isEmpty()) {
+            return emptyList()
+        }
+        historyRecordService.deleteByEventIds(recordIds)
+        return recordIds.map { DelStatus.OK }
     }
 
     override fun getRecordAtts(recordId: String): HistoryRecord? {
@@ -129,7 +145,7 @@ class HistoryRecordRecordsDao(
             }
             return prepareValuePredicate(value, predicate)
         } else if (ATTS_MAPPING[attribute] != null) {
-            predicate.setAttribute(ATTS_MAPPING[attribute]);
+            predicate.setAttribute(ATTS_MAPPING[attribute])
         }
 
         return predicate

@@ -1,10 +1,12 @@
 package ru.citeck.ecos.history.listener
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Component
 import ru.citeck.ecos.commons.data.MLText
 import ru.citeck.ecos.commons.json.Json
 import ru.citeck.ecos.events2.EventsService
+import ru.citeck.ecos.history.config.HistoryEventListenersConfig
 import ru.citeck.ecos.history.domain.HistoryRecordEntity
 import ru.citeck.ecos.history.dto.TaskRole
 import ru.citeck.ecos.history.service.HistoryEventType
@@ -24,9 +26,10 @@ const val BPMN_EVENT_USER_TASK_DELETE = "bpmn-user-task-delete"
  * @author Roman Makarskiy
  */
 @Component
-class EcosUserTaskHistoryEventsListener(
+class EcosUserTaskHistoryEventsListener @Autowired constructor(
     eventsService: EventsService,
-    private val historyRecordService: HistoryRecordService
+    private val historyRecordService: HistoryRecordService,
+    private val listenersConfig: HistoryEventListenersConfig = HistoryEventListenersConfig()
 ) {
 
     companion object {
@@ -38,6 +41,9 @@ class EcosUserTaskHistoryEventsListener(
             withEventType(BPMN_EVENT_USER_TASK_CREATE)
             withDataClass(UserTaskEvent::class.java)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 log.debug { "History Task Create Event: $event" }
 
@@ -54,6 +60,9 @@ class EcosUserTaskHistoryEventsListener(
             withEventType(BPMN_EVENT_USER_TASK_COMPLETE)
             withDataClass(UserTaskEvent::class.java)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 log.debug { "History Task Complete Event: $event" }
 
@@ -77,6 +86,9 @@ class EcosUserTaskHistoryEventsListener(
             withEventType(BPMN_EVENT_USER_TASK_DELETE)
             withDataClass(UserTaskEvent::class.java)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 log.debug { "History Task Delete Event: $event" }
 
@@ -98,6 +110,9 @@ class EcosUserTaskHistoryEventsListener(
             withEventType(BPMN_EVENT_USER_TASK_ASSIGN)
             withDataClass(UserTaskEvent::class.java)
             withAction { event ->
+                if (!listenersConfig.enabled) {
+                    return@withAction
+                }
 
                 log.debug { "History Task Assign Event: $event" }
 

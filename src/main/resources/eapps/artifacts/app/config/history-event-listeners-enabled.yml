@@ -1,0 +1,9 @@
+---
+id: history-event-listeners-enabled
+name:
+  ru: Включить обработчики событий истории
+  en: Enable history event listeners
+description:
+  ru: Включает автоматическую запись истории по событиям (изменения записей, комментарии, задачи, описания процессов). Отключение не влияет на прямую запись и удаление через Records API.
+  en: Enables automatic history recording from events (record changes, comments, user tasks, process definitions). Disabling does not affect direct writes and deletes via Records API.
+value: true
