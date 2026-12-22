@@ -27,7 +27,7 @@ class RecordRefChangedListener(
     @PostConstruct
     fun init() {
         eventsService.addListener {
-            withEventType(RecordRefChangedEvent.TYPE )
+            withEventType(RecordRefChangedEvent.TYPE)
             withDataClass(RefChangedData::class.java)
             withTransactional(true)
             withAction { event ->

@@ -75,12 +75,14 @@ class EcosEventsListenerTest {
                 user = "test-user",
                 changed = emptyList(),
                 assocs = listOf(EcosEventsListener.AssocDiff("attachments", true, added.map(::attachment), removed.map(::attachment))),
-                typeAtts = listOf(AttributeDef.create {
-                    withId("attachments")
-                    withType(AttributeType.ASSOC)
-                    withMultiple(true)
-                    withName(MLText(Locale.ENGLISH to "Attachments", ru to "Вложения"))
-                })
+                typeAtts = listOf(
+                    AttributeDef.create {
+                        withId("attachments")
+                        withType(AttributeType.ASSOC)
+                        withMultiple(true)
+                        withName(MLText(Locale.ENGLISH to "Attachments", ru to "Вложения"))
+                    }
+                )
             )
         )
         return comments
