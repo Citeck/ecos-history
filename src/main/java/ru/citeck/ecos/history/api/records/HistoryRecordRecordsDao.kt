@@ -13,17 +13,20 @@ import ru.citeck.ecos.context.lib.i18n.I18nContext
 import ru.citeck.ecos.history.common.HistorySystemArtifactPerms
 import ru.citeck.ecos.history.dto.HistoryRecordDto
 import ru.citeck.ecos.history.dto.TaskRole
+import ru.citeck.ecos.history.service.HistoryDocumentAccessService
 import ru.citeck.ecos.history.service.HistoryRecordService
+import ru.citeck.ecos.history.service.HistoryRecordServiceImpl
 import ru.citeck.ecos.records2.predicate.PredicateService
 import ru.citeck.ecos.records2.predicate.PredicateUtils
+import ru.citeck.ecos.records2.predicate.model.AndPredicate
 import ru.citeck.ecos.records2.predicate.model.AttributePredicate
 import ru.citeck.ecos.records2.predicate.model.Predicate
+import ru.citeck.ecos.records2.predicate.model.Predicates
 import ru.citeck.ecos.records2.predicate.model.ValuePredicate
-import ru.citeck.ecos.records2.predicate.model.VoidPredicate
 import ru.citeck.ecos.records3.RecordsService
 import ru.citeck.ecos.records3.record.atts.schema.annotation.AttName
 import ru.citeck.ecos.records3.record.dao.AbstractRecordsDao
-import ru.citeck.ecos.records3.record.dao.atts.RecordAttsDao
+import ru.citeck.ecos.records3.record.dao.atts.RecordsAttsDao
 import ru.citeck.ecos.records3.record.dao.delete.DelStatus
 import ru.citeck.ecos.records3.record.dao.delete.RecordsDeleteDao
 import ru.citeck.ecos.records3.record.dao.mutate.RecordMutateDtoDao
@@ -42,9 +45,10 @@ import java.util.*
 @Component
 class HistoryRecordRecordsDao(
     private val historyRecordService: HistoryRecordService,
-    private val perms: HistorySystemArtifactPerms
+    private val perms: HistorySystemArtifactPerms,
+    private val historyDocumentAccessService: HistoryDocumentAccessService
 ) : AbstractRecordsDao(),
-    RecordAttsDao,
+    RecordsAttsDao,
     RecordsQueryDao,
     RecordMutateDtoDao<HistoryRecordDto>,
     RecordsDeleteDao {
@@ -57,6 +61,9 @@ class HistoryRecordRecordsDao(
         const val OWNER_ATT = "owner"
 
         private const val ATT_CREATION_TIME = "creationTime"
+        private const val ATT_ID = "id"
+
+        private val DOCUMENT_ATTS = setOf("document", "documentId")
 
         private val ATTS_MAPPING = mapOf(
             "_created" to "creationTime",
@@ -68,11 +75,17 @@ class HistoryRecordRecordsDao(
     private lateinit var remoteApps: EcosRemoteWebAppsApi
 
     override fun getRecToMutate(recordId: String): HistoryRecordDto {
+        if (!AuthContext.isRunAsSystemOrAdmin()) {
+            throw AccessDeniedException("Access denied")
+        }
         val historyRecord = historyRecordService.getHistoryRecordByEventId(recordId)
         return historyRecord?.let { HistoryRecordDto(it) } ?: HistoryRecordDto()
     }
 
     override fun saveMutatedRec(record: HistoryRecordDto): String {
+        if (!AuthContext.isRunAsSystemOrAdmin()) {
+            throw AccessDeniedException("Access denied")
+        }
         val entity = historyRecordService.saveOrUpdateRecord(record)
         return entity!!.historyEventId
     }
@@ -88,43 +101,155 @@ class HistoryRecordRecordsDao(
         return recordIds.map { DelStatus.OK }
     }
 
-    override fun getRecordAtts(recordId: String): HistoryRecord? {
-        return if (recordId.isEmpty()) {
-            null
+    override fun getRecordsAtts(recordIds: List<String>): List<HistoryRecord?> {
+        if (recordIds.isEmpty()) {
+            return emptyList()
+        }
+        val dtosByEventId = historyRecordService.getHistoryRecordsByEventIds(recordIds)
+            .associateBy { it.historyEventId }
+        if (dtosByEventId.isEmpty()) {
+            return List(recordIds.size) { null }
+        }
+
+        if (AuthContext.isRunAsSystemOrAdmin()) {
+            return recordIds.map { id ->
+                dtosByEventId[id]?.let { HistoryRecord(recordsService, it) }
+            }
+        }
+
+        val normalizedDocByEventId = HashMap<String, EntityRef>(dtosByEventId.size)
+        val distinctDocRefs = LinkedHashSet<EntityRef>()
+        for ((eventId, dto) in dtosByEventId) {
+            if (eventId != null) {
+                val docRef = HistoryRecordServiceImpl.normalizeDocRef(dto.documentId)
+                normalizedDocByEventId[eventId] = docRef
+                if (docRef.isNotEmpty()) {
+                    distinctDocRefs.add(docRef)
+                }
+            }
+        }
+
+        val readableDocs = if (distinctDocRefs.isEmpty()) {
+            emptySet()
         } else {
-            return historyRecordService.getHistoryRecordByEventId(recordId)
-                ?.let { HistoryRecord(recordsService, it) }
+            historyDocumentAccessService.resolveReadableDocumentsWithMirrors(distinctDocRefs)
+        }
+
+        return recordIds.map { id ->
+            val dto = dtosByEventId[id]
+            val docRef = normalizedDocByEventId[id]
+            if (dto != null && docRef != null && docRef.isNotEmpty() && docRef in readableDocs) {
+                HistoryRecord(recordsService, dto)
+            } else {
+                null
+            }
         }
     }
 
     override fun queryRecords(recsQuery: RecordsQuery): RecsQueryRes<HistoryRecord>? {
-
         if (recsQuery.language != PredicateService.LANGUAGE_PREDICATE) {
             log.warn { "Unsupported query language '${recsQuery.language}'" }
             return null
         }
         val sort = preProcessSortBy(recsQuery.sortBy)
-        val (maxItems, skipCount) = recsQuery.page
-
+        val skipCount = recsQuery.page.skipCount.coerceAtLeast(0)
+        val maxItems = recsQuery.page.maxItems
         val maxItemsCount = if (maxItems <= 0) {
             1000
         } else {
             maxItems
         }
+
         val basePredicate = recsQuery.getQuery(Predicate::class.java)
+        val predicate = HistoryRecordServiceImpl.mapAndOptimizePredicate(basePredicate) {
+            preProcessAttPredicate(it)
+        }
 
-        val predicate = PredicateUtils.mapAttributePredicates(
-            basePredicate,
-            { preProcessAttPredicate(it) },
-            onlyAnd = false,
-            optimize = true
-        ) ?: VoidPredicate.INSTANCE
+        if (PredicateUtils.isAlwaysFalse(predicate)) {
+            return emptyQueryResult()
+        }
 
+        if (AuthContext.isRunAsSystemOrAdmin()) {
+            return executeDirectQuery(predicate, maxItemsCount, skipCount, sort)
+        }
+
+        val docRef = extractSingleRequiredDocumentRef(predicate) ?: return emptyQueryResult()
+        val effectiveRef = historyDocumentAccessService.resolveEffectiveDocumentRef(docRef)
+            ?: return emptyQueryResult()
+        if (!historyDocumentAccessService.hasReadPermission(effectiveRef)) {
+            return emptyQueryResult()
+        }
+
+        return executeDirectQuery(predicate, maxItemsCount, skipCount, sort)
+    }
+
+    private fun extractSingleRequiredDocumentRef(predicate: Predicate): EntityRef? {
+        var matchedRef: EntityRef? = null
+        var valid = true
+
+        fun inspectTopLevel(pred: Predicate) {
+            if (!valid) {
+                return
+            }
+            when (pred) {
+                is AndPredicate -> pred.getPredicates().forEach { inspectTopLevel(it) }
+                is ValuePredicate -> {
+                    if (pred.getAttribute() in DOCUMENT_ATTS) {
+                        if (pred.getType() != ValuePredicate.Type.EQ || !pred.getValue().isTextual()) {
+                            valid = false
+                            return
+                        }
+                        val ref = HistoryRecordServiceImpl.normalizeDocRef(pred.getValue().asText())
+                        if (ref.isEmpty() || (matchedRef != null && matchedRef != ref)) {
+                            valid = false
+                            return
+                        }
+                        matchedRef = ref
+                    }
+                }
+            }
+        }
+
+        inspectTopLevel(predicate)
+        val topLevelRef = matchedRef
+        if (!valid || topLevelRef == null) {
+            return null
+        }
+
+        val dto = PredicateUtils.convertToDto(predicate, DocumentFilterDto::class.java, true)
+        val nonNullDtoValues = listOf(dto.document, dto.documentId).filter { !it.isNull() }
+        if (nonNullDtoValues.isEmpty() || nonNullDtoValues.any { !it.isTextual() }) {
+            return null
+        }
+        val dtoRefs = nonNullDtoValues.map { HistoryRecordServiceImpl.normalizeDocRef(it.asText()) }.distinct()
+        return if (dtoRefs.size == 1 && dtoRefs[0] == topLevelRef) {
+            topLevelRef
+        } else {
+            null
+        }
+    }
+
+    private fun executeDirectQuery(
+        predicate: Predicate,
+        maxItemsCount: Int,
+        skipCount: Int,
+        sort: List<SortBy>
+    ): RecsQueryRes<HistoryRecord> {
         val historyRecordDtoList = historyRecordService.getAll(maxItemsCount, skipCount, predicate, sort)
+        val totalCount = historyRecordService.getCount(predicate)
 
         val result = RecsQueryRes<HistoryRecord>()
         result.setRecords(historyRecordDtoList.map { HistoryRecord(recordsService, it) })
-        result.setTotalCount(historyRecordService.getCount(predicate))
+        result.setTotalCount(totalCount)
+        result.setHasMore(totalCount > skipCount.toLong() + historyRecordDtoList.size)
+        return result
+    }
+
+    private fun emptyQueryResult(): RecsQueryRes<HistoryRecord> {
+        val result = RecsQueryRes<HistoryRecord>()
+        result.setRecords(emptyList())
+        result.setTotalCount(0L)
+        result.setHasMore(false)
         return result
     }
 
@@ -134,16 +259,29 @@ class HistoryRecordRecordsDao(
         }
 
         val attribute = predicate.getAttribute()
-        if (attribute == "document") {
-            val value = preProcessTxtValuePredicate(predicate.getValue()) {
-                it.replaceFirst("alfresco/@workspace://SpacesStore/", "")
+        if (attribute in DOCUMENT_ATTS) {
+            val predicateType = predicate.getType()
+            if (predicateType != ValuePredicate.Type.EQ &&
+                predicateType != ValuePredicate.Type.CONTAINS &&
+                predicateType != ValuePredicate.Type.LIKE &&
+                predicateType != ValuePredicate.Type.IN
+            ) {
+                return Predicates.alwaysFalse()
             }
-            return prepareValuePredicate(value, predicate)
+            val value = preProcessTxtValuePredicate(predicate.getValue()) {
+                val normalized = HistoryRecordServiceImpl.normalizeDocRef(it)
+                if (normalized.isEmpty()) null else normalized.toString()
+            }
+            return prepareValuePredicate(value, predicate, convertContainsLikeToEq = false)
+                ?: Predicates.alwaysFalse()
         } else if (attribute == USER_REF_ATT || attribute == OWNER_ATT) {
             val value = preProcessTxtValuePredicate(predicate.getValue()) {
                 EntityRef.valueOf(it).getLocalId()
             }
-            return prepareValuePredicate(value, predicate)
+            if (value.isNull() && predicate.getType() == ValuePredicate.Type.IN) {
+                return Predicates.alwaysFalse()
+            }
+            return prepareValuePredicate(value, predicate, convertContainsLikeToEq = true)
         } else if (ATTS_MAPPING[attribute] != null) {
             predicate.setAttribute(ATTS_MAPPING[attribute])
         }
@@ -151,15 +289,21 @@ class HistoryRecordRecordsDao(
         return predicate
     }
 
-    private fun prepareValuePredicate(value: DataValue, predicate: ValuePredicate): ValuePredicate? {
+    private fun prepareValuePredicate(
+        value: DataValue,
+        predicate: ValuePredicate,
+        convertContainsLikeToEq: Boolean
+    ): ValuePredicate? {
         return if (value.isNull()) {
             null
         } else {
             val copy = predicate.copy<ValuePredicate>()
             copy.setVal(value)
-            val predicateType = predicate.getType()
-            if (ValuePredicate.Type.CONTAINS == predicateType || ValuePredicate.Type.LIKE == predicateType) {
-                copy.setType(ValuePredicate.Type.EQ)
+            if (convertContainsLikeToEq) {
+                val predicateType = predicate.getType()
+                if (ValuePredicate.Type.CONTAINS == predicateType || ValuePredicate.Type.LIKE == predicateType) {
+                    copy.setType(ValuePredicate.Type.EQ)
+                }
             }
             copy
         }
@@ -186,13 +330,18 @@ class HistoryRecordRecordsDao(
     }
 
     private fun preProcessSortBy(sort: List<SortBy>): List<SortBy> {
-        if (sort.isEmpty()) {
-            return listOf(SortBy(ATT_CREATION_TIME, false))
+        val mapped = if (sort.isEmpty()) {
+            listOf(SortBy(ATT_CREATION_TIME, false))
+        } else {
+            sort.map { sortBy ->
+                val mappedAttribute = ATTS_MAPPING[sortBy.attribute] ?: sortBy.attribute
+                SortBy(mappedAttribute, sortBy.ascending)
+            }
         }
-
-        return sort.map { sortBy ->
-            val mappedAttribute = ATTS_MAPPING[sortBy.attribute] ?: sortBy.attribute
-            SortBy(mappedAttribute, sortBy.ascending)
+        return if (mapped.any { it.attribute == ATT_ID }) {
+            mapped
+        } else {
+            mapped + SortBy(ATT_ID, false)
         }
     }
 
@@ -247,13 +396,7 @@ class HistoryRecordRecordsDao(
         }
 
         fun getDocument(): EntityRef {
-            val docId = dto.documentId ?: return EntityRef.EMPTY
-            var ref = EntityRef.valueOf(docId)
-            if (ref.getAppName().isBlank()) {
-                ref = ref.withAppName("alfresco")
-                    .withLocalId("workspace://SpacesStore/${ref.getLocalId()}")
-            }
-            return ref
+            return HistoryRecordServiceImpl.normalizeDocRef(dto.documentId)
         }
 
         fun getTaskOutcomeName(): Any? {
@@ -325,6 +468,11 @@ class HistoryRecordRecordsDao(
             const val LANG = "task-outcome-labels"
         }
     }
+
+    data class DocumentFilterDto(
+        var document: DataValue = DataValue.NULL,
+        var documentId: DataValue = DataValue.NULL
+    )
 
     data class PredicateDto(
         var document: EntityRef? = null,

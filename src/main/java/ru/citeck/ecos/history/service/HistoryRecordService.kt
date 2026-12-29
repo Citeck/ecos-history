@@ -56,6 +56,8 @@ interface HistoryRecordService {
 
     fun getHistoryRecordByEventId(eventId: String?): HistoryRecordDto?
 
+    fun getHistoryRecordsByEventIds(eventIds: Collection<String>): List<HistoryRecordDto>
+
     fun getAll(
         maxItems: Int,
         skipCount: Int,

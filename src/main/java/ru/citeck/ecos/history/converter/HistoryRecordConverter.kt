@@ -11,8 +11,40 @@ class HistoryRecordConverter(
     private val recordRefService: DbRecordRefService
 ) {
 
-    fun toDto(entity: HistoryRecordEntity): HistoryRecordDto {
+    companion object {
+        private const val REF_LOOKUP_BATCH_SIZE = 500
+    }
 
+    fun toDto(entity: HistoryRecordEntity): HistoryRecordDto {
+        return toDto(listOf(entity)).first()
+    }
+
+    fun toDto(sources: List<HistoryRecordEntity>): List<HistoryRecordDto> {
+        if (sources.isEmpty()) {
+            return emptyList()
+        }
+        val distinctIds = sources.mapNotNull { it.documentRefId }
+            .filter { it > 0L }
+            .distinct()
+        val refsById = if (distinctIds.isEmpty()) {
+            emptyMap()
+        } else {
+            distinctIds.chunked(REF_LOOKUP_BATCH_SIZE)
+                .flatMap { chunk -> recordRefService.getEntityRefsByIdsMap(chunk).entries }
+                .associate { it.key to it.value }
+        }
+        return sources.map { entity ->
+            val docRefId = entity.documentRefId
+            val docId = if (docRefId != null && docRefId > 0L) {
+                refsById[docRefId]?.toString() ?: ""
+            } else {
+                ""
+            }
+            toDto(entity, docId)
+        }
+    }
+
+    private fun toDto(entity: HistoryRecordEntity, documentId: String): HistoryRecordDto {
         val result = HistoryRecordDto()
 
         result.uuid = entity.id?.toString() ?: "no_uuid"
@@ -30,13 +62,9 @@ class HistoryRecordConverter(
         result.taskDefinitionKey = entity.taskDefinitionKey
         result.taskType = entity.fullTaskType
         result.taskCompletedOnBehalfOf = entity.taskCompletedOnBehalfOf
-        result.documentId = recordRefService.getEntityRefById(entity.documentRefId ?: -1L).toString()
+        result.documentId = documentId
 
         return result
-    }
-
-    fun toDto(sources: List<HistoryRecordEntity>): List<HistoryRecordDto> {
-        return sources.map { toDto(it) }
     }
 
     fun toMap(dto: HistoryRecordDto): MutableMap<String, String> {

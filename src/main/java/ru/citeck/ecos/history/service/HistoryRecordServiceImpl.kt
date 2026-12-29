@@ -24,9 +24,13 @@ import ru.citeck.ecos.history.dto.HistoryRecordDto
 import ru.citeck.ecos.history.repository.HistoryDocumentMirrorRepo
 import ru.citeck.ecos.history.repository.HistoryRecordRepository
 import ru.citeck.ecos.records2.predicate.PredicateUtils
+import ru.citeck.ecos.records2.predicate.model.AttributePredicate
+import ru.citeck.ecos.records2.predicate.model.EmptyPredicate
+import ru.citeck.ecos.records2.predicate.model.NotPredicate
 import ru.citeck.ecos.records2.predicate.model.Predicate
 import ru.citeck.ecos.records2.predicate.model.Predicates
 import ru.citeck.ecos.records2.predicate.model.ValuePredicate
+import ru.citeck.ecos.records2.predicate.model.VoidPredicate
 import ru.citeck.ecos.records3.record.dao.query.dto.query.SortBy
 import ru.citeck.ecos.webapp.api.constants.AppName
 import ru.citeck.ecos.webapp.api.entity.EntityRef
@@ -77,6 +81,24 @@ class HistoryRecordServiceImpl(
             }
             return ref
         }
+
+        internal fun mapAndOptimizePredicate(
+            predicate: Predicate,
+            mapper: (AttributePredicate) -> Predicate?
+        ): Predicate {
+            val mapped = PredicateUtils.mapAttributePredicates(
+                predicate,
+                mapper,
+                onlyAnd = false,
+                optimize = false
+            ) ?: return VoidPredicate.INSTANCE
+            val optimized = PredicateUtils.optimize(mapped)
+            return if (optimized is NotPredicate && optimized.getPredicate() is NotPredicate) {
+                PredicateUtils.optimize(optimized)
+            } else {
+                optimized
+            }
+        }
     }
 
     private lateinit var searchConv: JpaSearchConverter<HistoryRecordEntity>
@@ -124,14 +146,18 @@ class HistoryRecordServiceImpl(
         predicate: Predicate,
         sort: List<SortBy>
     ): List<HistoryRecordDto> {
-
-        return searchConv.findAll(
+        val dbPredicate = preparePredicateToDbQuery(predicate)
+        if (PredicateUtils.isAlwaysFalse(dbPredicate)) {
+            return emptyList()
+        }
+        val entities = searchConv.findAll(
             repo = historyRecordRepository,
-            predicate = preparePredicateToDbQuery(predicate),
+            predicate = dbPredicate,
             max = maxItems,
             skip = skipCount,
             sort = sort
-        ).map(historyRecordConverter::toDto)
+        )
+        return historyRecordConverter.toDto(entities)
     }
 
     @Transactional
@@ -309,6 +335,16 @@ class HistoryRecordServiceImpl(
         return historyRecordConverter.toDto(entity)
     }
 
+    override fun getHistoryRecordsByEventIds(eventIds: Collection<String>): List<HistoryRecordDto> {
+        val ids = eventIds.distinct()
+        if (ids.isEmpty()) {
+            return emptyList()
+        }
+        return ids.chunked(500).flatMap { batch ->
+            historyRecordConverter.toDto(historyRecordRepository.findAllByHistoryEventIdIn(batch))
+        }
+    }
+
     @Transactional
     @Secured(AuthRole.SYSTEM, AuthRole.ADMIN)
     override fun createHistoryDocumentMirror(documentMirrorRef: EntityRef, documentRef: EntityRef) {
@@ -356,9 +392,13 @@ class HistoryRecordServiceImpl(
     }
 
     override fun getCount(predicate: Predicate): Long {
+        val dbPredicate = preparePredicateToDbQuery(predicate)
+        if (PredicateUtils.isAlwaysFalse(dbPredicate)) {
+            return 0L
+        }
         return searchConv.getCount(
             historyRecordRepository,
-            preparePredicateToDbQuery(predicate)
+            dbPredicate
         )
     }
 
@@ -375,35 +415,62 @@ class HistoryRecordServiceImpl(
     }
 
     private fun preparePredicateToDbQuery(predicate: Predicate): Predicate {
-        return PredicateUtils.mapValuePredicates(predicate) { pred ->
+        return mapAndOptimizePredicate(predicate) { pred ->
             if (DOCUMENT_ATT_VARIANTS.contains(pred.getAttribute())) {
-                prepareDocRefsToSearch(pred)
+                when (pred) {
+                    is ValuePredicate -> prepareDocRefsToSearch(pred)
+                    is EmptyPredicate -> EmptyPredicate(HistoryRecordEntity.DOCUMENT_REF_ID)
+                    else -> Predicates.alwaysFalse()
+                }
             } else {
                 pred
             }
-        } ?: Predicates.alwaysTrue()
+        }
     }
 
     private fun prepareDocRefsToSearch(predicate: ValuePredicate): Predicate {
+        val rawValue = predicate.getValue()
+        val rawRefs = when (predicate.getType()) {
+            ValuePredicate.Type.EQ,
+            ValuePredicate.Type.CONTAINS,
+            ValuePredicate.Type.LIKE -> {
+                if (rawValue.isTextual()) listOf(rawValue.asText()) else emptyList()
+            }
 
-        val docRef = normalizeDocRef(predicate.getValue().asText())
-        if (docRef.isEmpty()) {
-            return predicate
+            ValuePredicate.Type.IN -> {
+                when {
+                    rawValue.isArray() -> rawValue.filter { it.isTextual() }.map { it.asText() }
+                    rawValue.isTextual() -> listOf(rawValue.asText())
+                    else -> emptyList()
+                }
+            }
+
+            else -> return Predicates.alwaysFalse()
         }
-        val docRefId = dbRecordRefService.getIdByEntityRefs(listOf(docRef)).first()
-        if (docRefId == -1L) {
+
+        val refs = rawRefs.map { normalizeDocRef(it) }.filter { it.isNotEmpty() }.distinct()
+        if (refs.isEmpty()) {
             return Predicates.alwaysFalse()
         }
-        val mirrors = historyDocumentMirrorRepo.findAllByDocumentMirrorRef(docRefId)
 
-        val documentVariants = ArrayList<Long>()
-        documentVariants.add(docRefId)
+        val docRefIds = dbRecordRefService.getIdByEntityRefs(refs)
+            .filter { it >= 0L }
+            .distinct()
+        if (docRefIds.isEmpty()) {
+            return Predicates.alwaysFalse()
+        }
+
+        val mirrors = docRefIds.chunked(500).flatMap { chunk ->
+            historyDocumentMirrorRepo.findAllByDocumentMirrorRefIn(chunk)
+        }
+        val documentVariants = LinkedHashSet<Long>(docRefIds.size + mirrors.size)
+        documentVariants.addAll(docRefIds)
         mirrors.forEach { documentVariants.add(it.documentRef) }
 
         return ValuePredicate(
-            attribute = HistoryRecordEntity.Companion.DOCUMENT_REF_ID,
+            attribute = HistoryRecordEntity.DOCUMENT_REF_ID,
             type = ValuePredicate.Type.IN,
-            value = documentVariants
+            value = documentVariants.toList()
         )
     }
 }
